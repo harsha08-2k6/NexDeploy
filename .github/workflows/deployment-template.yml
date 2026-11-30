@@ -27,6 +27,11 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Set lowercase image tag
+        run: |
+          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          echo "IMAGE_TAG=ghcr.io/${REPO_LOWER}:${{ github.sha }}" >> "$GITHUB_ENV"
+
       - name: Extract metadata (tags, labels)
         id: meta
         uses: docker/metadata-action@v5
@@ -42,13 +47,13 @@ jobs:
           context: ./backend
           file: ./backend/Dockerfile
           load: true
-          tags: ghcr.io/${{ github.repository }}:${{ github.sha }}
+          tags: ${{ env.IMAGE_TAG }}
 
       - name: Scan Image with Trivy (Table Report)
         id: trivy_report
         uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: ghcr.io/${{ github.repository }}:${{ github.sha }}
+          image-ref: ${{ env.IMAGE_TAG }}
           format: 'table'
           ignore-unfixed: true
           severity: ${{ vars.TRIVY_SEVERITY || 'CRITICAL,HIGH' }}
@@ -58,7 +63,7 @@ jobs:
         id: trivy_policy
         uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: ghcr.io/${{ github.repository }}:${{ github.sha }}
+          image-ref: ${{ env.IMAGE_TAG }}
           format: 'table'
           ignore-unfixed: true
           severity: 'CRITICAL'
@@ -83,7 +88,7 @@ jobs:
           if [ -n "$NEXDEPLOY_BACKEND_URL" ] && [ -n "$NEXDEPLOY_PROJECT_ID" ]; then
             curl -fsS -X POST "${NEXDEPLOY_BACKEND_URL}/api/ci/deployment-ready" \
               -H "Content-Type: application/json" \
-              -d "{\"project_id\": \"${NEXDEPLOY_PROJECT_ID}\", \"commit_hash\": \"${{ github.sha }}\", \"docker_image\": \"ghcr.io/${{ github.repository }}:${{ github.sha }}\", \"vulnerability_status\": \"PASSED\"}"
+              -d "{\"project_id\": \"${NEXDEPLOY_PROJECT_ID}\", \"commit_hash\": \"${{ github.sha }}\", \"docker_image\": \"${{ env.IMAGE_TAG }}\", \"vulnerability_status\": \"PASSED\"}"
           else
             echo "Control plane callback secrets not configured; skipping notification."
           fi
