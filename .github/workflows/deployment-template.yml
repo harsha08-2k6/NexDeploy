@@ -38,14 +38,22 @@ jobs:
       - name: Build and Push Docker Image
         uses: docker/build-push-action@v5
         with:
-          context: .
+          context: ./backend
+          file: ./backend/Dockerfile
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
 
       - name: Notify NexDeploy Control Plane
         if: success()
+        env:
+          NEXDEPLOY_BACKEND_URL: ${{ secrets.NEXDEPLOY_BACKEND_URL }}
+          NEXDEPLOY_PROJECT_ID: ${{ secrets.NEXDEPLOY_PROJECT_ID }}
         run: |
-          curl -s -X POST "${{ secrets.NEXDEPLOY_BACKEND_URL }}/api/ci/deployment-ready" \
-            -H "Content-Type: application/json" \
-            -d "{\"project_id\": \"${{ secrets.NEXDEPLOY_PROJECT_ID }}\", \"commit_hash\": \"${{ github.sha }}\", \"docker_image\": \"ghcr.io/${{ github.repository }}:${{ github.sha }}\"}"
+          if [ -n "$NEXDEPLOY_BACKEND_URL" ] && [ -n "$NEXDEPLOY_PROJECT_ID" ]; then
+            curl -fsS -X POST "${NEXDEPLOY_BACKEND_URL}/api/ci/deployment-ready" \
+              -H "Content-Type: application/json" \
+              -d "{\"project_id\": \"${NEXDEPLOY_PROJECT_ID}\", \"commit_hash\": \"${{ github.sha }}\", \"docker_image\": \"ghcr.io/${{ github.repository }}:${{ github.sha }}\"}"
+          else
+            echo "Control plane callback secrets not configured; skipping notification."
+          fi
