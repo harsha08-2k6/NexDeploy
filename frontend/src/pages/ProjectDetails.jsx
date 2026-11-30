@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { projectService } from '../services/projectService';
 import { deploymentService } from '../services/deploymentService';
+import api from '../services/api';
 import { useToast } from '../context/ToastContext';
 import StatusBadge from '../components/common/StatusBadge';
 import Button from '../components/common/Button';
@@ -71,6 +72,7 @@ const ProjectDetails = () => {
   });
   const [savingSettings, setSavingSettings] = useState(false);
   const [analysis, setAnalysis] = useState(null);
+  const [containerMetrics, setContainerMetrics] = useState(null);
 
   const fetchProject = async (silent = false) => {
     try {
@@ -118,9 +120,19 @@ const ProjectDetails = () => {
     }
   };
 
+  const fetchMetrics = async () => {
+    try {
+      const res = await api.get(`/monitoring/projects/${id}`);
+      setContainerMetrics(res.data);
+    } catch {
+      setContainerMetrics(null);
+    }
+  };
+
   useEffect(() => {
     fetchProject();
     fetchEnv();
+    fetchMetrics();
   }, [id]);
 
   // Poll project & latest logs when active deployment is in progress or on Logs tab
@@ -444,6 +456,61 @@ const ProjectDetails = () => {
               <DeploymentTimeline currentStatus={latestDeployment.status} />
             </div>
           )}
+
+          {/* Local Container Metrics */}
+          <div style={{ backgroundColor: '#141B23', border: '1px solid #2A3643', padding: '22px', borderRadius: '12px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+              <h3 style={{ fontSize: '16px', fontWeight: '600', color: '#E8EEF5' }}>Local Container Telemetry</h3>
+              <button
+                type="button"
+                onClick={fetchMetrics}
+                style={{ background: 'none', border: '1px solid #2A3643', borderRadius: '6px', color: '#93A4B7', fontSize: '12px', padding: '4px 10px', cursor: 'pointer' }}
+              >
+                Refresh
+              </button>
+            </div>
+
+            {!containerMetrics?.metrics_available ? (
+              <p style={{ fontSize: '13.5px', color: '#93A4B7' }}>
+                {containerMetrics?.message || 'No local container metrics reported yet. Start the Windows deployment agent to collect live Docker stats.'}
+              </p>
+            ) : (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '12px' }}>
+                <div style={{ backgroundColor: '#0B0F14', border: '1px solid #202B36', padding: '12px 14px', borderRadius: '8px' }}>
+                  <span style={{ fontSize: '11px', color: '#647588' }}>CONTAINER STATUS</span>
+                  <p style={{ fontSize: '14px', fontWeight: '600', color: '#A3F7D5', marginTop: '4px', textTransform: 'uppercase' }}>
+                    {containerMetrics.metrics.container_status}
+                  </p>
+                </div>
+                <div style={{ backgroundColor: '#0B0F14', border: '1px solid #202B36', padding: '12px 14px', borderRadius: '8px' }}>
+                  <span style={{ fontSize: '11px', color: '#647588' }}>CPU USAGE</span>
+                  <p style={{ fontSize: '14px', fontFamily: 'var(--font-mono)', color: '#E8EEF5', marginTop: '4px' }}>
+                    {containerMetrics.metrics.cpu_percent !== null ? `${containerMetrics.metrics.cpu_percent}%` : 'Unavailable'}
+                  </p>
+                </div>
+                <div style={{ backgroundColor: '#0B0F14', border: '1px solid #202B36', padding: '12px 14px', borderRadius: '8px' }}>
+                  <span style={{ fontSize: '11px', color: '#647588' }}>MEMORY</span>
+                  <p style={{ fontSize: '14px', fontFamily: 'var(--font-mono)', color: '#E8EEF5', marginTop: '4px' }}>
+                    {containerMetrics.metrics.memory_usage_mb !== null
+                      ? `${containerMetrics.metrics.memory_usage_mb} / ${containerMetrics.metrics.memory_limit_mb || '—'} MB`
+                      : 'Unavailable'}
+                  </p>
+                </div>
+                <div style={{ backgroundColor: '#0B0F14', border: '1px solid #202B36', padding: '12px 14px', borderRadius: '8px' }}>
+                  <span style={{ fontSize: '11px', color: '#647588' }}>UPTIME</span>
+                  <p style={{ fontSize: '14px', fontFamily: 'var(--font-mono)', color: '#E8EEF5', marginTop: '4px' }}>
+                    {containerMetrics.metrics.uptime_seconds !== null ? `${containerMetrics.metrics.uptime_seconds}s` : '—'}
+                  </p>
+                </div>
+                <div style={{ backgroundColor: '#0B0F14', border: '1px solid #202B36', padding: '12px 14px', borderRadius: '8px' }}>
+                  <span style={{ fontSize: '11px', color: '#647588' }}>RESTARTS</span>
+                  <p style={{ fontSize: '14px', fontFamily: 'var(--font-mono)', color: '#E8EEF5', marginTop: '4px' }}>
+                    {containerMetrics.metrics.restart_count}
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -497,9 +564,11 @@ const ProjectDetails = () => {
                           <Link to={`/deployments/${dep.id}`}>
                             <Button variant="outline" size="sm">Logs</Button>
                           </Link>
-                          <Button variant="outline" size="sm" onClick={() => handleRollback(dep.id)}>
-                            <Undo2 size={12} /> Rollback
-                          </Button>
+                          {dep.status === 'SUCCESS' && (
+                            <Button variant="outline" size="sm" onClick={() => handleRollback(dep.id)}>
+                              <Undo2 size={12} /> Rollback
+                            </Button>
+                          )}
                         </div>
                       </td>
                     </tr>

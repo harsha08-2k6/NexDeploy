@@ -304,8 +304,25 @@ jobs:
           username: ${{{{ github.actor }}}}
           password: ${{{{ secrets.GITHUB_TOKEN }}}}
 
-      - name: Build and Push Docker Image
-        id: docker_build
+      - name: Build Docker Image for Scanning
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          load: true
+          tags: ghcr.io/${{{{ github.repository_owner }}}}/{repo_name.lower()}:${{{{ github.sha }}}}
+
+      - name: Scan Image with Trivy
+        id: trivy_policy
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ghcr.io/${{{{ github.repository_owner }}}}/{repo_name.lower()}:${{{{ github.sha }}}}
+          format: 'table'
+          ignore-unfixed: true
+          severity: 'CRITICAL'
+          exit-code: '1'
+
+      - name: Push Verified Docker Image
+        if: success()
         uses: docker/build-push-action@v5
         with:
           context: .

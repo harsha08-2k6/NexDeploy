@@ -17,8 +17,8 @@ logger = logging.getLogger("agent.main")
 def run_agent():
     logger.info("Initializing NexDeploy Local Deployment Agent...")
     api = ApiClient(config.BACKEND_URL)
-    
-    # 1. Register or load token
+
+    # 1. Register or load token (never log raw token)
     token = config.AGENT_TOKEN
     if not token:
         logger.info(f"Registering agent '{config.AGENT_NAME}' with control plane...")
@@ -36,6 +36,7 @@ def run_agent():
 
     logger.info("Agent listening for deployment jobs...")
     last_hb = 0
+    last_metrics = 0
 
     while True:
         try:
@@ -43,6 +44,11 @@ def run_agent():
             if now - last_hb > config.HEARTBEAT_INTERVAL_SECONDS:
                 api.heartbeat()
                 last_hb = now
+
+            if now - last_metrics > 20:
+                for m in docker_mgr.collect_nexdeploy_metrics():
+                    api.send_metrics(m)
+                last_metrics = now
 
             jobs_data = api.poll_jobs()
             if jobs_data and jobs_data.get("has_job"):

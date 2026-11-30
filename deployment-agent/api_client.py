@@ -60,7 +60,18 @@ class ApiClient:
             logger.error(f"Failed to claim job {job_id}: {e}")
         return None
 
-    def update_status(self, job_id: str, status: str, deployment_url: Optional[str] = None, assigned_port: Optional[int] = None, error_message: Optional[str] = None):
+    def update_status(
+        self,
+        job_id: str,
+        status: str,
+        deployment_url: Optional[str] = None,
+        assigned_port: Optional[int] = None,
+        container_id: Optional[str] = None,
+        health_check_result: Optional[str] = None,
+        failure_stage: Optional[str] = None,
+        failure_category: Optional[str] = None,
+        error_message: Optional[str] = None,
+    ):
         try:
             with httpx.Client(timeout=10.0) as client:
                 client.post(
@@ -70,7 +81,11 @@ class ApiClient:
                         "status": status,
                         "deployment_url": deployment_url,
                         "assigned_port": assigned_port,
-                        "error_message": error_message
+                        "container_id": container_id,
+                        "health_check_result": health_check_result,
+                        "failure_stage": failure_stage,
+                        "failure_category": failure_category,
+                        "error_message": error_message,
                     }
                 )
         except Exception as e:
@@ -84,5 +99,12 @@ class ApiClient:
                     headers=self._headers(),
                     json={"message": message, "log_type": log_type, "log_level": log_level}
                 )
+        except Exception:
+            pass
+
+    def send_metrics(self, payload: Dict[str, Any]):
+        try:
+            with httpx.Client(timeout=5.0) as client:
+                client.post(f"{self.base_url}/agent/metrics", headers=self._headers(), json=payload)
         except Exception:
             pass

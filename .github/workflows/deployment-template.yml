@@ -8,9 +8,10 @@ on:
 permissions:
   contents: read
   packages: write
+  security-events: write
 
 jobs:
-  build-and-push:
+  build-scan-and-push:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
@@ -35,7 +36,36 @@ jobs:
             type=sha,format=long
             type=raw,value=latest
 
-      - name: Build and Push Docker Image
+      - name: Build Docker Image for Scanning
+        uses: docker/build-push-action@v5
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          load: true
+          tags: ghcr.io/${{ github.repository }}:${{ github.sha }}
+
+      - name: Scan Image with Trivy (Table Report)
+        id: trivy_report
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ghcr.io/${{ github.repository }}:${{ github.sha }}
+          format: 'table'
+          ignore-unfixed: true
+          severity: ${{ vars.TRIVY_SEVERITY || 'CRITICAL,HIGH' }}
+          exit-code: '0'
+
+      - name: Enforce Vulnerability Policy (Block Critical)
+        id: trivy_policy
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ghcr.io/${{ github.repository }}:${{ github.sha }}
+          format: 'table'
+          ignore-unfixed: true
+          severity: 'CRITICAL'
+          exit-code: ${{ vars.TRIVY_BLOCK_CRITICAL == 'false' && '0' || '1' }}
+
+      - name: Push Verified Docker Image to GHCR
+        if: success()
         uses: docker/build-push-action@v5
         with:
           context: ./backend
@@ -44,7 +74,7 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
 
-      - name: Notify NexDeploy Control Plane
+      - name: Notify NexDeploy Control Plane (Success)
         if: success()
         env:
           NEXDEPLOY_BACKEND_URL: ${{ secrets.NEXDEPLOY_BACKEND_URL }}
@@ -53,7 +83,29 @@ jobs:
           if [ -n "$NEXDEPLOY_BACKEND_URL" ] && [ -n "$NEXDEPLOY_PROJECT_ID" ]; then
             curl -fsS -X POST "${NEXDEPLOY_BACKEND_URL}/api/ci/deployment-ready" \
               -H "Content-Type: application/json" \
-              -d "{\"project_id\": \"${NEXDEPLOY_PROJECT_ID}\", \"commit_hash\": \"${{ github.sha }}\", \"docker_image\": \"ghcr.io/${{ github.repository }}:${{ github.sha }}\"}"
+              -d "{\"project_id\": \"${NEXDEPLOY_PROJECT_ID}\", \"commit_hash\": \"${{ github.sha }}\", \"docker_image\": \"ghcr.io/${{ github.repository }}:${{ github.sha }}\", \"vulnerability_status\": \"PASSED\"}"
           else
             echo "Control plane callback secrets not configured; skipping notification."
+          fi
+
+      - name: Notify NexDeploy Control Plane (Failure / Policy Block)
+        if: failure()
+        env:
+          NEXDEPLOY_BACKEND_URL: ${{ secrets.NEXDEPLOY_BACKEND_URL }}
+          NEXDEPLOY_PROJECT_ID: ${{ secrets.NEXDEPLOY_PROJECT_ID }}
+          POLICY_OUTCOME: ${{ steps.trivy_policy.outcome }}
+        run: |
+          if [ -n "$NEXDEPLOY_BACKEND_URL" ] && [ -n "$NEXDEPLOY_PROJECT_ID" ]; then
+            if [ "$POLICY_OUTCOME" = "failure" ]; then
+              CAT="VULNERABILITY_POLICY_BLOCKED"
+              VSTAT="BLOCKED"
+              MSG="Trivy detected critical vulnerabilities and blocked deployment."
+            else
+              CAT="CI_BUILD_FAILED"
+              VSTAT="NOT_SCANNED"
+              MSG="Docker build or test step failed in GitHub Actions."
+            fi
+            curl -fsS -X POST "${NEXDEPLOY_BACKEND_URL}/api/ci/deployment-failed" \
+              -H "Content-Type: application/json" \
+              -d "{\"project_id\": \"${NEXDEPLOY_PROJECT_ID}\", \"commit_hash\": \"${{ github.sha }}\", \"error_message\": \"${MSG}\", \"failure_category\": \"${CAT}\", \"vulnerability_status\": \"${VSTAT}\"}"
           fi

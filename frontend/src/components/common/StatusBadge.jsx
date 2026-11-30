@@ -7,13 +7,13 @@ const StatusBadge = ({ status }) => {
   const upper = (status || 'UNKNOWN').toUpperCase();
 
   const renderIcon = () => {
-    if (['SUCCESS', 'RUNNING', 'READY'].includes(upper)) {
+    if (['SUCCESS', 'RUNNING', 'READY', 'ACTIVE', 'PASSED'].includes(upper)) {
       return <CheckCircle2 size={12} color={colors.text} />;
     }
-    if (['FAILED', 'CANCELLED', 'STOPPED'].includes(upper)) {
+    if (['FAILED', 'CANCELLED', 'STOPPED', 'REVOKED', 'BLOCKED', 'TIMEOUT'].includes(upper)) {
       return <AlertCircle size={12} color={colors.text} />;
     }
-    if (['BUILDING', 'DEPLOYING', 'CLONING', 'DETECTING', 'PUBLISHING', 'HEALTH_CHECK'].includes(upper)) {
+    if (['BUILDING', 'DEPLOYING', 'CLONING', 'DETECTING', 'PUBLISHING', 'HEALTH_CHECK', 'RETRYING'].includes(upper)) {
       return <Loader2 size={12} color={colors.text} style={{ animation: 'spin 1.4s linear infinite' }} />;
     }
     return <Clock size={12} color={colors.text} />;

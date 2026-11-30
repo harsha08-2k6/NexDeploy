@@ -5,37 +5,78 @@ from app.database.connection import get_db
 from app.dependencies import get_current_user
 from app.models.user import User
 from app.models.project import Project
-from app.models.deployment import Deployment, DeploymentAgent
+from app.models.deployment import Deployment, DeploymentAgent, DeploymentLog
+from app.repositories.deployment_repository import DeploymentRepository
+from app.schemas.deployment import CiReadyCallback, CiFailedCallback
+from app.services.deployment_service import DeploymentService
+from app.services.diagnostics_service import classify_failure
 
 router = APIRouter(tags=["Monitoring & Webhooks"])
 
 @router.post("/api/ci/deployment-ready")
-async def ci_deployment_ready(data: dict, db = Depends(get_db)):
-    project_id = data.get("project_id")
-    commit_hash = data.get("commit_hash")
-    docker_image = data.get("docker_image")
-    
-    result = await db.execute(select(Project).where(Project.id == project_id))
+async def ci_deployment_ready(data: CiReadyCallback, db = Depends(get_db)):
+    result = await db.execute(select(Project).where(Project.id == data.project_id))
     project = result.scalars().first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    from app.services.deployment_service import DeploymentService
-    from app.repositories.deployment_repository import DeploymentRepository
-    service = DeploymentService(DeploymentRepository(db))
-    dep = await service.trigger_deployment(project, commit_hash=commit_hash or "ci-head", commit_message="Triggered by CI/CD build", docker_image=docker_image)
+    dep_repo = DeploymentRepository(db)
+    service = DeploymentService(dep_repo)
+    dep = await service.trigger_deployment(
+        project=project,
+        commit_hash=data.commit_hash or "ci-head",
+        commit_message="Triggered by GitHub Actions CI/CD",
+        docker_image=data.docker_image,
+        trigger_source="CI_CALLBACK",
+        idempotency_key=f"ci:{data.project_id}:{data.commit_hash}",
+        vulnerability_status=data.vulnerability_status or "PASSED",
+        vulnerability_summary=data.vulnerability_summary,
+    )
+    if data.build_logs:
+        dep.build_log = data.build_logs
+        await db.commit()
     return {"status": "accepted", "deployment_id": dep.id}
 
 @router.post("/api/ci/deployment-failed")
-async def ci_deployment_failed(data: dict, db = Depends(get_db)):
-    project_id = data.get("project_id")
-    
-    result = await db.execute(select(Project).where(Project.id == project_id))
+async def ci_deployment_failed(data: CiFailedCallback, db = Depends(get_db)):
+    result = await db.execute(select(Project).where(Project.id == data.project_id))
     project = result.scalars().first()
-    if project:
-        project.status = "FAILED"
-        await db.commit()
-    return {"status": "recorded"}
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    stage, category, fix = classify_failure(
+        data.error_message,
+        explicit_category=data.failure_category,
+        explicit_stage="BUILD",
+    )
+    now = datetime.now(timezone.utc)
+    dep = Deployment(
+        project_id=project.id,
+        commit_hash=(data.commit_hash or "ci-head")[:40],
+        commit_message="GitHub Actions CI/CD failure",
+        trigger_source="CI_CALLBACK",
+        status="FAILED",
+        failure_stage=stage,
+        failure_category=category,
+        failure_message=data.error_message,
+        suggested_fix=fix,
+        build_log=data.build_logs,
+        vulnerability_status=data.vulnerability_status or "NOT_SCANNED",
+        vulnerability_summary=data.vulnerability_summary,
+        started_at=now,
+        completed_at=now,
+    )
+    db.add(dep)
+    await db.flush()
+    db.add(DeploymentLog(
+        deployment_id=dep.id,
+        log_type="BUILD",
+        log_level="ERROR",
+        message=f"[{category}] {data.error_message}"
+    ))
+    project.status = "FAILED"
+    await db.commit()
+    return {"status": "recorded", "deployment_id": dep.id}
 
 @router.post("/webhooks/github")
 async def github_webhook(payload: dict, db = Depends(get_db)):
@@ -43,7 +84,7 @@ async def github_webhook(payload: dict, db = Depends(get_db)):
     repo_name = repository.get("name")
     owner = repository.get("owner", {}).get("login")
     ref = payload.get("ref", "")
-    
+
     if repo_name and owner and ref.startswith("refs/heads/"):
         branch = ref.replace("refs/heads/", "")
         result = await db.execute(
@@ -58,13 +99,17 @@ async def github_webhook(payload: dict, db = Depends(get_db)):
             head_commit = payload.get("head_commit", {})
             sha = head_commit.get("id", "HEAD")
             msg = head_commit.get("message", "Triggered by GitHub Webhook push")
-            
-            from app.services.deployment_service import DeploymentService
-            from app.repositories.deployment_repository import DeploymentRepository
+
             service = DeploymentService(DeploymentRepository(db))
-            await service.trigger_deployment(project, commit_hash=sha, commit_message=msg)
+            await service.trigger_deployment(
+                project,
+                commit_hash=sha,
+                commit_message=msg,
+                trigger_source="GITHUB_PUSH",
+                idempotency_key=f"webhook:{project.id}:{sha}",
+            )
             return {"status": "deployment_triggered"}
-            
+
     return {"status": "ignored"}
 
 @router.get("/monitoring/overview")
@@ -90,11 +135,9 @@ async def monitoring_overview(current_user: User = Depends(get_current_user), db
     r_res = await db.execute(select(func.count(Project.id)).where(Project.user_id == current_user.id, Project.status == "RUNNING"))
     running_applications = r_res.scalar() or 0
 
-    # Real build success rate based on completed (SUCCESS + FAILED) deployments
     completed_builds = successful_deployments + failed_deployments
     build_success_rate = round((successful_deployments / completed_builds) * 100, 1) if completed_builds > 0 else None
 
-    # Check live agent heartbeat (connected if heartbeat within last 45s)
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(seconds=45)
     a_res = await db.execute(
@@ -107,7 +150,6 @@ async def monitoring_overview(current_user: User = Depends(get_current_user), db
     ]
     latest_heartbeat = agents[0].last_heartbeat.isoformat() if agents and agents[0].last_heartbeat else None
 
-    # Real 7-day deployment activity
     seven_days_ago = now - timedelta(days=6)
     deps_res = await db.execute(
         select(Deployment.created_at)
@@ -153,10 +195,36 @@ async def project_monitoring(project_id: str, current_user: User = Depends(get_c
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
+    dep_repo = DeploymentRepository(db)
+    latest_metric = await dep_repo.get_latest_metric(project_id)
+
+    if not latest_metric:
+        return {
+            "project_id": project.id,
+            "project_name": project.project_name,
+            "status": project.status,
+            "application_port": project.application_port,
+            "deployment_url": project.deployment_url,
+            "metrics_available": False,
+            "message": "No local container metrics reported yet. Start the Windows deployment agent to collect live Docker stats.",
+            "metrics": None,
+        }
+
     return {
         "project_id": project.id,
         "project_name": project.project_name,
         "status": project.status,
         "application_port": project.application_port,
         "deployment_url": project.deployment_url,
+        "metrics_available": True,
+        "metrics": {
+            "container_id": latest_metric.container_id,
+            "container_status": latest_metric.container_status,
+            "cpu_percent": latest_metric.cpu_percent,
+            "memory_usage_mb": latest_metric.memory_usage_mb,
+            "memory_limit_mb": latest_metric.memory_limit_mb,
+            "uptime_seconds": latest_metric.uptime_seconds,
+            "restart_count": latest_metric.restart_count,
+            "recorded_at": latest_metric.recorded_at.isoformat() if latest_metric.recorded_at else None,
+        },
     }

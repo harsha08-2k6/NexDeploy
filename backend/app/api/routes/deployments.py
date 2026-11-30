@@ -3,9 +3,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.database.connection import get_db
 from app.dependencies import get_current_user
 from app.models.user import User
-from app.models.deployment import Deployment, DeploymentJob, DeploymentLog
+from app.models.deployment import DeploymentJob, DeploymentLog
 from app.repositories.deployment_repository import DeploymentRepository
-from app.repositories.project_repository import ProjectRepository
 from app.schemas.deployment import DeploymentResponse, DeploymentLogResponse
 from app.services.deployment_service import DeploymentService
 
@@ -38,7 +37,7 @@ async def restart_deployment(deployment_id: str, current_user: User = Depends(ge
     dep = await repo.get_by_id(deployment_id)
     if not dep or dep.project.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="Deployment not found")
-    
+
     job = DeploymentJob(
         project_id=dep.project_id,
         deployment_id=dep.id,
@@ -60,9 +59,13 @@ async def rollback_deployment(deployment_id: str, current_user: User = Depends(g
     dep = await repo.get_by_id(deployment_id)
     if not dep or dep.project.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="Deployment not found")
-    
+
     service = DeploymentService(repo)
-    new_dep = await service.trigger_deployment(dep.project, commit_hash=dep.commit_hash, commit_message=f"Rollback to {dep.commit_hash[:7]}", docker_image=dep.docker_image)
+    try:
+        new_dep = await service.rollback_to_deployment(dep)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
     return {"message": "Rollback deployment initiated", "deployment_id": new_dep.id}
 
 @router.post("/{deployment_id}/cancel")
@@ -71,8 +74,7 @@ async def cancel_deployment(deployment_id: str, current_user: User = Depends(get
     dep = await repo.get_by_id(deployment_id)
     if not dep or dep.project.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="Deployment not found")
-    
+
     dep.status = "CANCELLED"
     await repo.update_deployment(dep)
     return {"message": "Deployment cancelled"}
-

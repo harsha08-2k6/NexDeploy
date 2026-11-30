@@ -13,6 +13,7 @@ const DeploymentTimeline = ({ currentStatus }) => {
   const getStageIndex = (status) => {
     switch (status?.toUpperCase()) {
       case 'QUEUED':
+      case 'RETRYING':
         return 0;
       case 'CLONING':
       case 'DETECTING':
