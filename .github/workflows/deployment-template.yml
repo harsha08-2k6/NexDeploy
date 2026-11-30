@@ -46,7 +46,7 @@ jobs:
 
       - name: Scan Image with Trivy (Table Report)
         id: trivy_report
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ghcr.io/${{ github.repository }}:${{ github.sha }}
           format: 'table'
@@ -56,7 +56,7 @@ jobs:
 
       - name: Enforce Vulnerability Policy (Block Critical)
         id: trivy_policy
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ghcr.io/${{ github.repository }}:${{ github.sha }}
           format: 'table'

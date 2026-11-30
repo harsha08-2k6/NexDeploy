@@ -313,7 +313,7 @@ jobs:
 
       - name: Scan Image with Trivy
         id: trivy_policy
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ghcr.io/${{{{ github.repository_owner }}}}/{repo_name.lower()}:${{{{ github.sha }}}}
           format: 'table'
